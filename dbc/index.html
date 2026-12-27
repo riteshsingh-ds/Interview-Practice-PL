@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; background: transparent; font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid #243056; background: #111830; color: #e8ecf8; font-size: 13.5px; }
+  .bar.warn { border-color: rgba(251,191,36,.6); background: rgba(251,191,36,.08); }
+  .bar.bad { border-color: rgba(251,113,133,.6); background: rgba(251,113,133,.09); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #4ade80; margin-right: 8px; }
+  .warn .dot { background: #fbbf24; } .bad .dot { background: #fb7185; }
+  .muted { color: #8b97b8; }
+  button { font: inherit; font-size: 12.5px; font-weight: 600; color: #e8ecf8; background: #172041; border: 1px solid #243056; border-radius: 9px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: #8b9bff; color: #8b9bff; }
+</style></head>
+<body>
+<div id="bar" class="bar"><span><span class="dot"></span><b>Proctored session</b> <span class="muted" id="msg">Stay on this tab until you submit.</span></span><button id="fs" type="button">Fullscreen</button></div>
+<script>
+(function () {
+  "use strict";
+  var MAX = 3;
+  var state = { leaves: 0, fs_exits: 0, copy: 0 };
+  var away = false, wasFs = false;
+  var bar = document.getElementById("bar"), msg = document.getElementById("msg");
+
+  function post(type, data) {
+    var m = { isStreamlitMessage: true, type: type };
+    for (var k in data) { if (Object.prototype.hasOwnProperty.call(data, k)) m[k] = data[k]; }
+    window.parent.postMessage(m, "*");
+  }
+  function frameHeight() { post("streamlit:setFrameHeight", { height: Math.ceil(bar.getBoundingClientRect().height) + 4 }); }
+  function send() {
+    post("streamlit:setComponentValue", { dataType: "json", value: { leaves: state.leaves, fs_exits: state.fs_exits, copy: state.copy } });
+    paint();
+  }
+  function paint() {
+    var left = Math.max(0, MAX - state.leaves);
+    bar.className = "bar" + (state.leaves >= MAX ? " bad" : state.leaves > 0 ? " warn" : "");
+    msg.textContent = state.leaves === 0
+      ? "Stay on this tab until you submit. Leaving " + MAX + " times ends the exam."
+      : "Warning: you left the exam " + state.leaves + " time(s). " + left + " more and the exam is submitted without a certificate.";
+    frameHeight();
+  }
+  function leave() { if (away) return; away = true; state.leaves += 1; send(); }
+  function back() { away = false; }
+
+  // Tab switches / minimising: the Page Visibility API also reports to this iframe's own document.
+  document.addEventListener("visibilitychange", function () { if (document.hidden) leave(); else back(); });
+
+  // Window focus loss (e.g. Alt+Tab to another app) is observed on the host page; handlers remove themselves once this frame is gone.
+  var host = null, hostDoc = null;
+  try { host = window.parent; hostDoc = host.document; void hostDoc.body; } catch (e) { host = null; }
+  var handlers = [];
+  function alive() { try { return !!(window.frameElement && window.frameElement.isConnected); } catch (e) { return false; } }
+  function listen(target, name, fn) {
+    var wrapped = function (ev) {
+      if (!alive()) { handlers.forEach(function (h) { h[0].removeEventListener(h[1], h[2], true); }); handlers = []; return; }
+      fn(ev);
+    };
+    target.addEventListener(name, wrapped, true);
+    handlers.push([target, name, wrapped]);
+  }
+  if (host && host !== window) {
+    listen(host, "blur", function () { setTimeout(function () { if (!hostDoc.hasFocus()) leave(); }, 250); });
+    listen(host, "focus", back);
+    ["copy", "cut", "contextmenu"].forEach(function (n) { listen(hostDoc, n, function (e) { e.preventDefault(); state.copy += 1; }); });
+    listen(hostDoc, "fullscreenchange", function () {
+      var isFs = !!hostDoc.fullscreenElement;
+      if (wasFs && !isFs) { state.fs_exits += 1; send(); }
+      wasFs = isFs;
+    });
+  }
+  document.getElementById("fs").addEventListener("click", function () {
+    try { (host ? hostDoc.documentElement : document.documentElement).requestFullscreen(); } catch (e) { /* optional */ }
+  });
+
+  window.addEventListener("message", function (event) {
+    var d = event.data;
+    if (!d || d.type !== "streamlit:render") return;
+    var args = d.args || {};
+    if (args.max_leaves) MAX = Number(args.max_leaves);
+    paint();
+  });
+  post("streamlit:componentReady", { apiVersion: 1 });
+  paint();
+})();
+</script></body></html>
